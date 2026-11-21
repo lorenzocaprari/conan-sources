@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Rebuild the ONNX Runtime v1.18.1 source tarball from Software Heritage and
+# check it is byte-identical to the archive GitHub served before
+# microsoft/onnxruntime went offline on 18 Nov 2026.
+#
+# Usage: scripts/rebuild-onnxruntime-1.18.1 [OUTPUT_DIR]
+# Needs: bash, curl, git, gzip, python3, sha256sum, tar.
+set -euo pipefail
+
+API=https://archive.softwareheritage.org/api/1
+COMMIT=387127404e6c1d84b3468c387d864877ed1c67fe
+TREE=4d3be68b9a81291f481a53b0850d99fed5007205
+# ConanCenter's pin for onnxruntime/1.18.1 (conan-center-index da3c4fa0).
+WANT=480ff5d2450ff18d02db48908c9c0c6a602993942cb47866b8effe32d0469a2c
+
+out="${1:-.}"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+echo "1/5 requesting the tree from the Software Heritage vault"
+for _ in $(seq 1 60); do
+  status="$(curl -fsS -X POST "$API/vault/flat/swh:1:dir:$TREE/" \
+    | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
+  [[ "$status" == done ]] && break
+  [[ "$status" == failed ]] && { echo "vault cooking failed" >&2; exit 1; }
+  sleep 10
+done
+[[ "$status" == done ]] || { echo "vault did not finish" >&2; exit 1; }
+curl -fsSL -o tree.tar.gz "$API/vault/flat/swh:1:dir:$TREE/raw/"
+mkdir tree
+tar -xzf tree.tar.gz -C tree
+cd "tree/swh:1:dir:$TREE"
+
+echo "2/5 indexing the tree without line-ending filters"
+git init -q
+mkdir -p .git/info
+echo '* -text -filter -diff' > .git/info/attributes
+git add -Af .
+# The three submodules are gitlinks in the commit's tree.
+ext="$(curl -fsS "$API/directory/$TREE/cmake/external/" \
+  | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["target"])')"
+curl -fsS "$API/directory/$ext/" | python3 -I -c '
+import json, sys
+for entry in json.load(sys.stdin):
+    if entry["type"] == "rev":
+        print(entry["name"], entry["target"])' \
+  | while read -r name sha; do
+      git update-index --add --cacheinfo "160000,$sha,cmake/external/$name"
+    done
+got_tree="$(git write-tree)"
+[[ "$got_tree" == "$TREE" ]] || { echo "tree hash $got_tree != $TREE" >&2; exit 1; }
+rm -f .git/info/attributes
+
+echo "3/5 rebuilding commit $COMMIT"
+curl -fsS "$API/revision/$COMMIT/" > ../rev.json
+curl -fsS "$API/revision/$COMMIT/raw/" > ../message.raw
+python3 -I - ../rev.json ../message.raw ../commit.obj <<'PY'
+import datetime, json, sys
+rev = json.load(open(sys.argv[1]))
+message = open(sys.argv[2], "rb").read()
+def stamp(iso):
+    t = datetime.datetime.fromisoformat(iso)
+    minutes = int(t.utcoffset().total_seconds() // 60)
+    sign = "-" if minutes < 0 else "+"
+    minutes = abs(minutes)
+    return f"{int(t.timestamp())} {sign}{minutes // 60:02d}{minutes % 60:02d}"
+lines = [f"tree {rev['directory']}"]
+lines += [f"parent {p['id']}" for p in rev["parents"]]
+lines.append(f"author {rev['author']['fullname']} {stamp(rev['date'])}")
+lines.append(f"committer {rev['committer']['fullname']} {stamp(rev['committer_date'])}")
+for key, value in rev["extra_headers"]:
+    lines.append(key + " " + value.replace("\n", "\n "))
+open(sys.argv[3], "wb").write(("\n".join(lines) + "\n\n").encode() + message)
+PY
+got_commit="$(git hash-object -t commit -w --literally ../commit.obj)"
+[[ "$got_commit" == "$COMMIT" ]] || { echo "commit hash $got_commit != $COMMIT" >&2; exit 1; }
+
+echo "4/5 git archive with external gzip -cn, as GitHub serves tag archives"
+git -c tar.tar.gz.command="gzip -cn" archive --format=tar.gz \
+  --prefix=onnxruntime-1.18.1/ -o "$out/onnxruntime-1.18.1.tar.gz" "$COMMIT"
+
+echo "5/5 checking sha256"
+got="$(sha256sum "$out/onnxruntime-1.18.1.tar.gz" | cut -d' ' -f1)"
+if [[ "$got" != "$WANT" ]]; then
+  echo "sha256 $got != $WANT" >&2
+  exit 1
+fi
+echo "ok: $out/onnxruntime-1.18.1.tar.gz sha256 $got"
