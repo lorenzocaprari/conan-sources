@@ -1,15 +1,17 @@
-# nesso-vendor
+# conan-sources
 
-Source archives that [nesso](https://github.com/lorenzocaprari/nesso) builds from and that are no longer available at their original URL. Each archive is byte-identical to the original, so its sha256 matches the pin in the Conan recipe that uses it.
+Byte-identical source archives for Conan recipes whose original download URL is gone. Shared by [nesso](https://github.com/lorenzocaprari/nesso), [kestrel-nav](https://github.com/lorenzocaprari/kestrel-nav), and any other project that needs the same pinned sha256. Each archive matches the pin in the ConanCenter (or local) recipe that uses it.
+
+Formerly named `nesso-vendor`; GitHub redirects the old URL.
 
 Conan downloads them through its backup-sources fallback. When a source's original URL fails, Conan tries `<base><sha256>` and checks the sha256:
 
 ```ini
 # global.conf
-core.sources:download_urls=["origin", "https://github.com/lorenzocaprari/nesso-vendor/releases/download/conan-sources/"]
+core.sources:download_urls=["origin", "https://github.com/lorenzocaprari/conan-sources/releases/download/conan-sources/"]
 ```
 
-The files are assets of the [`conan-sources`](https://github.com/lorenzocaprari/nesso-vendor/releases/tag/conan-sources) release, named by sha256, each with the `<sha256>.json` metadata file Conan also fetches.
+The files are assets of the [`conan-sources`](https://github.com/lorenzocaprari/conan-sources/releases/tag/conan-sources) release, named by sha256, each with the `<sha256>.json` metadata file Conan also fetches.
 
 ## Archives
 
